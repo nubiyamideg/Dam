@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Checkers</title>
+<meta name="claude:search" content="A checkers (draughts) board game for phones and computers. Play against the computer at three levels or with a friend on one screen, with forced captures, multi-jumps, kings and undo. Green table, cream and green board.">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,700&family=Figtree:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);--bg:#e6efe9;--ink:#12332b;--light:#d9d9d9;--dark:#6e6e6e;--red:#c2342f;--white:#fffdf6;--gold:#f2b827;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e241e;--ink:#e8f1ec;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e241e;--ink:#e8f1ec;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.4 Figtree,system-ui,sans-serif}
+main{width:min(100% - 24px,520px,max(300px,100vh - 220px));margin:0 auto;padding:12px 0}
+h1{font:700 2rem Fraunces,Georgia,serif;margin:0 0 4px}
+p{margin:6px 0;min-height:1.4em}
+#status{font-weight:700}
+#board{display:grid;grid-template-columns:repeat(8,1fr);border:6px solid var(--ink);border-radius:8px;overflow:hidden;transform:scaleX(-1)}
+.sq{aspect-ratio:1;min-width:0;border:0;padding:9%;background:var(--light);position:relative;cursor:pointer}
+.sq.d{background:var(--dark)}
+.sq.sel{background:var(--gold)}
+.sq.to::after{content:"";position:absolute;inset:34%;border-radius:50%;background:var(--gold)}
+.sq.last{box-shadow:inset 0 0 0 3px var(--gold)}
+.pc{display:grid;place-items:center;width:100%;height:100%;border-radius:50%;font-size:clamp(14px,5vw,28px);line-height:1;box-shadow:0 3px 0 rgba(0,0,0,.45),inset 0 0 0 4px rgba(0,0,0,.14)}
+.r{background:var(--red);color:var(--gold)}
+.w{background:var(--white);color:#8a6200}
+.can .pc{outline:2px solid var(--gold);outline-offset:1px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.bar>*{flex:1 1 120px;font:700 1rem Figtree,system-ui,sans-serif;padding:10px;border-radius:8px;border:2px solid var(--ink);background:var(--bg);color:var(--ink)}
+button:focus-visible,select:focus-visible{outline:3px solid var(--gold);outline-offset:-3px}
+</style>
+</head>
+<body>
+<main>
+<h1>Checkers</h1>
+<p id="status" aria-live="polite"></p>
+<div id="board"></div>
+<p id="count"></p>
+<div class="bar">
+<select id="mode" aria-label="Opponent">
+<option value="2">Computer: easy</option>
+<option value="4">Computer: medium</option>
+<option value="6">Computer: hard</option>
+<option value="0" selected>Two players</option>
+</select>
+<button id="undo">Undo</button>
+<button id="new">New game</button>
+</div>
+<p>Red moves first. In computer games, you play red. If you can capture, you must.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let B,turn,hist,path,quiet,last,timer;
+const inside=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
+const dirs=p=>Math.abs(p)===2?[[-1,-1],[-1,1],[1,-1],[1,1]]:[[-p,-1],[-p,1]];
+const crowns=(p,i)=>Math.abs(p)===1&&(p>0?i<8:i>=56);
+function jumps(b,i,p,path,caps,out){
+  let found=false;
+  for(const[dr,dc]of dirs(p)){
+    const king=Math.abs(p)===2;
+    let r=(i>>3)+dr,c=(i&7)+dc;
+    while(king&&inside(r,c)&&!b[r*8+c]){r+=dr;c+=dc}
+    if(!inside(r,c))continue;
+    const m=r*8+c,v=b[m];
+    if(!v||v===9||v*p>0)continue;
+    const sub=[];
+    b[m]=9;
+    for(r+=dr,c+=dc;inside(r,c)&&!b[r*8+c];r+=dr,c+=dc){
+      const t=r*8+c,np=[...path,t],nc=[...caps,m];
+      if(crowns(p,t))sub.push({path:np,caps:nc});
+      else jumps(b,t,p,np,nc,sub);
+      if(!king)break;
+    }
+    b[m]=v;
+    if(!sub.length)continue;
+    found=true;
+    const more=sub.filter(s=>s.caps.length>caps.length+1);
+    out.push(...(more.length?more:sub));
+  }
+  if(!found&&caps.length)out.push({path,caps});
+}
+function moves(b,side){
+  const cap=[],plain=[];
+  b.forEach((p,i)=>{
+    if(p*side<=0)return;
+    b[i]=0;jumps(b,i,p,[i],[],cap);b[i]=p;
+    for(const[dr,dc]of dirs(p)){
+      for(let r=(i>>3)+dr,c=(i&7)+dc;inside(r,c)&&!b[r*8+c];r+=dr,c+=dc){
+        plain.push({path:[i,r*8+c],caps:[]});
+        if(Math.abs(p)!==2)break;
+      }
+    }
+  });
+  return cap.length?cap:plain;
+}
+function apply(b,m){
+  const n=b.slice(),from=m.path[0],to=m.path[m.path.length-1],p=n[from];
+  n[from]=0;m.caps.forEach(i=>n[i]=0);
+  n[to]=crowns(p,to)?p*2:p;
+  return n;
+}
+function score(b,side){
+  let s=0;
+  b.forEach((p,i)=>{
+    if(!p)return;
+    const sg=Math.sign(p),row=i>>3;
+    s+=sg*(Math.abs(p)===2?175:100+4*(sg>0?7-row:row));
+    if((i&7)>1&&(i&7)<6&&row>1&&row<6)s+=sg*3;
+  });
+  return s*side;
+}
+function search(b,side,d,a,z){
+  const ms=moves(b,side);
+  if(!ms.length)return -10000-d;
+  if(d<=0&&!ms[0].caps.length)return score(b,side);
+  for(const m of ms){
+    const v=-search(apply(b,m),-side,d-1,-z,-a);
+    if(v>=z)return v;
+    if(v>a)a=v;
+  }
+  return a;
+}
+function computer(){
+  let best=-Infinity,pick=[];
+  for(const m of moves(B,-1)){
+    const v=-search(apply(B,m),1,+$('mode').value-1,-Infinity,Infinity);
+    if(v>best){best=v;pick=[m]}else if(v===best)pick.push(m);
+  }
+  play(pick[Math.random()*pick.length|0]);
+}
+const vsAI=()=>$('mode').value!=='0';
+const over=()=>quiet>=80||!moves(B,turn).length;
+function play(m){
+  hist.push({B,turn,quiet,last});
+  quiet=m.caps.length||Math.abs(B[m.path[0]])===1?0:quiet+1;
+  B=apply(B,m);turn=-turn;last=m.path;path=[];
+  draw();schedule();
+}
+function schedule(){
+  clearTimeout(timer);
+  if(vsAI()&&turn===-1&&!over())timer=setTimeout(computer,450);
+}
+function options(){
+  return over()||(vsAI()&&turn===-1)?[]:moves(B,turn).filter(m=>path.every((s,k)=>m.path[k]===s));
+}
+function tap(i){
+  const opts=options();
+  if(path.length){
+    const hit=opts.filter(m=>m.path[path.length]===i);
+    if(hit.length){
+      path.push(i);
+      if(hit[0].path.length===path.length)return play(hit[0]);
+      return draw();
+    }
+    if(path.length>1)return;
+  }
+  path=B[i]*turn>0&&moves(B,turn).some(m=>m.path[0]===i)?[i]:[];
+  draw();
+}
+function draw(){
+  const opts=options(),view=B.slice();
+  if(path.length>1){
+    view[path[path.length-1]]=view[path[0]];view[path[0]]=0;
+    opts[0].caps.slice(0,path.length-1).forEach(i=>view[i]=0);
+  }
+  [...$('board').children].forEach((el,i)=>{
+    const p=view[i];
+    const sel=path.length&&path[path.length-1]===i;
+    const to=path.length&&opts.some(m=>m.path[path.length]===i);
+    el.className='sq'+(((i>>3)+i)%2?' d':'')+(sel?' sel':'')+(to?' to':'')+(last.includes(i)?' last':'')+(!path.length&&opts.some(m=>m.path[0]===i)?' can':'');
+    el.innerHTML=p?`<span class="pc ${p>0?'r':'w'}">${Math.abs(p)===2?'♛':''}</span>`:'';
+    el.setAttribute('aria-label',`Row ${(i>>3)+1}, column ${(i&7)+1}: `+(p?(p>0?'red ':'white ')+(Math.abs(p)===2?'king':'piece'):to?'can move here':'empty'));
+  });
+  const name=s=>s>0?'Red':'White';
+  let t=vsAI()?(turn>0?'Your turn':'Computer is thinking…'):name(turn)+'’s turn';
+  if(path.length>1)t='Keep jumping';
+  else if(opts.length&&opts[0].caps.length)t+=': you must capture';
+  if(quiet>=80)t='Draw: 40 moves each with no capture or piece advance';
+  else if(!moves(B,turn).length)t=vsAI()?(turn<0?'You win!':'The computer wins'):name(-turn)+' wins!';
+  $('status').textContent=t;
+  $('count').textContent=`Red pieces: ${B.filter(p=>p>0).length}. White pieces: ${B.filter(p=>p<0).length}.`;
+  $('undo').disabled=!hist.length;
+}
+function reset(){
+  clearTimeout(timer);
+  B=Array.from({length:64},(_,i)=>((i>>3)+i)%2?(i<24?-1:i>=40?1:0):0);
+  turn=1;hist=[];path=[];quiet=0;last=[];draw();
+}
+$('undo').onclick=()=>{
+  clearTimeout(timer);
+  let s;
+  do s=hist.pop();while(s&&vsAI()&&s.turn<0);
+  if(s)({B,turn,quiet,last}=s);
+  path=[];draw();
+};
+$('new').onclick=reset;
+$('mode').onchange=()=>{path=[];draw();schedule()};
+for(let i=0;i<64;i++){
+  const el=document.createElement('button');
+  el.onclick=()=>tap(i);
+  $('board').append(el);
+}
+reset();
+</script>
+</body>
+</html>
